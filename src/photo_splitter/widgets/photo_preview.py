@@ -8,6 +8,7 @@ from PySide6.QtGui import QPixmap
 
 from photo_splitter.color import bgr_qimage, to_display
 from photo_splitter.domain import PhotoBoundary
+from photo_splitter.imaging import rotate_photo
 from photo_splitter.tone import ToneProfile, analyse_tone, apply_tone
 
 THUMBNAIL_SIZE = 420
@@ -37,9 +38,14 @@ class PhotoPreview:
             analyse_tone(photo), icc_profile,
         )
 
-    def render(self, amount: int, *, large: bool = False) -> QPixmap:
+    def size(self, turns: int) -> tuple[int, int]:
+        """Width and height of the full-size photo after clockwise quarter turns."""
+        return (self.height, self.width) if turns % 2 else (self.width, self.height)
+
+    def render(self, amount: int, turns: int, *, large: bool = False) -> QPixmap:
         image = apply_tone(self.large if large else self.thumbnail, self.tone, amount)
-        return QPixmap.fromImage(bgr_qimage(to_display(image, self.icc_profile)))
+        image = to_display(rotate_photo(image, turns), self.icc_profile)
+        return QPixmap.fromImage(bgr_qimage(image))
 
 
 def _shrink(image: np.ndarray, size: int) -> np.ndarray:

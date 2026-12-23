@@ -120,6 +120,14 @@ def extract_photo(
     return crop
 
 
+def rotate_photo(image: np.ndarray, turns: int) -> np.ndarray:
+    """Rotate clockwise by quarter turns, which only moves pixels and never resamples them."""
+    rotations = {
+        1: cv2.ROTATE_90_CLOCKWISE, 2: cv2.ROTATE_180, 3: cv2.ROTATE_90_COUNTERCLOCKWISE
+    }
+    return cv2.rotate(image, rotations[turns]) if turns else image
+
+
 def trim_uniform_border(image: np.ndarray) -> np.ndarray:
     if image.size == 0 or min(image.shape[:2]) < 8:
         return image
@@ -172,13 +180,14 @@ def export_photos(
     trim_borders: bool = True,
     brighten: bool = False,
     brightness: Mapping[str, int] | None = None,
+    rotation: Mapping[str, int] | None = None,
     export_format: ExportFormat = ExportFormat.JPEG,
     cancelled: Callable[[], bool] | None = None,
 ) -> tuple[ExportedPhoto, ...]:
     """Export the selected photos.
 
     With `brighten`, `brightness` maps boundary ids to amounts chosen by hand. All other photos
-    get their automatic amount.
+    get their automatic amount. `rotation` maps boundary ids to clockwise quarter turns.
     """
     if not output_directory.exists() or not output_directory.is_dir():
         raise ExportError(f"Output folder does not exist: {output_directory}")
@@ -204,7 +213,10 @@ def export_photos(
                 crop = apply_tone(
                     crop, tone, (brightness or {}).get(boundary.boundary_id, tone.automatic)
                 )
-            encoded = encode_photo(crop, scan.metadata, export_format)
+            turns = (rotation or {}).get(boundary.boundary_id, 0)
+            crop = rotate_photo(crop, turns)
+            metadata = scan.metadata.sideways() if turns % 2 else scan.metadata
+            encoded = encode_photo(crop, metadata, export_format)
             suffix = export_format.suffix
             with tempfile.NamedTemporaryFile(
                 prefix=".photo-splitter-", suffix=suffix, dir=output_directory, delete=False

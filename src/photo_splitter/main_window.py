@@ -47,6 +47,7 @@ from photo_splitter.imaging import (
     read_scan,
 )
 from photo_splitter.preferences import Preferences
+from photo_splitter.rotation import RotationSettings
 from photo_splitter.privacy_dialog import PrivacyDialog
 from photo_splitter import telemetry
 from photo_splitter.widgets.batch_bar import BatchBar
@@ -91,6 +92,7 @@ class MainWindow(QMainWindow):
         )
         self._preferences = Preferences()
         self._brightness = BrightnessSettings(self._preferences.brighten_photos(), self)
+        self._rotation = RotationSettings(self)
         self._detector = OpenCVPhotoDetector()
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(2)
@@ -418,6 +420,13 @@ class MainWindow(QMainWindow):
         self.preview_selection_label.setStyleSheet(f"color:{MUTED}; font-size:11px;")
         controls_layout.addWidget(self.preview_selection_label)
         controls_layout.addStretch()
+        self.rotate_all_button = QPushButton("Rotate all")
+        self.rotate_all_button.setIcon(QIcon(str(ASSETS / "rotate.svg")))
+        self.rotate_all_button.setToolTip("Rotate every photo 90° clockwise")
+        self.rotate_all_button.setStyleSheet("padding: 4px 10px;")
+        self.rotate_all_button.clicked.connect(lambda: self.photo_grid.rotate_all())
+        controls_layout.addWidget(self.rotate_all_button)
+        controls_layout.addSpacing(8)
         controls_layout.addWidget(QLabel("Scan order"))
         self.view_mode = QComboBox()
         self.view_mode.addItem(QIcon(str(ASSETS / "grid.svg")), "Grid")
@@ -429,7 +438,7 @@ class MainWindow(QMainWindow):
         controls_layout.addWidget(self.view_mode)
         layout.addWidget(controls)
 
-        self.photo_grid = PhotoGrid(self._brightness)
+        self.photo_grid = PhotoGrid(self._brightness, self._rotation)
         self.photo_grid.photo_activated.connect(self._show_photo)
         self.photo_grid.selection_changed.connect(self._update_selection_count)
         layout.addWidget(self.photo_grid, stretch=1)
@@ -609,13 +618,16 @@ class MainWindow(QMainWindow):
         self._start_job(lambda: self._load_operation(path, threshold), "Detecting photo borders…")
 
     def _has_edits(self) -> bool:
-        return self._boundaries_modified or bool(self._brightness.manual)
+        return self._boundaries_modified or bool(
+            self._brightness.manual or self._rotation.turned
+        )
 
     def _confirm_discard(self) -> bool:
         response = QMessageBox.question(
             self,
             "Discard your edits?",
-            "This will discard your current boundary, selection, and brightness edits. Continue?",
+            "This will discard your current boundary, selection, brightness, and rotation edits."
+            " Continue?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
@@ -740,7 +752,9 @@ class MainWindow(QMainWindow):
         self._update_controls()
 
     def _show_photo(self, index: int) -> None:
-        PhotoViewer(self.photo_grid.items, index, self._brightness, self).open()
+        PhotoViewer(
+            self.photo_grid.items, index, self._brightness, self._rotation, self
+        ).open()
 
     def _invalidate_previews(self) -> None:
         self.photo_grid.set_previews(())
@@ -835,9 +849,10 @@ class MainWindow(QMainWindow):
             quality = f"{self._scan.bit_depth}-bit, lossless" if self._scan else "Lossless"
         self.export_description.setText(f"Original pixel size  ·  {quality}")
         self.photo_grid.setEnabled(not self._working)
+        self.rotate_all_button.setEnabled(bool(self.photo_grid.items) and not self._working)
         self.cancel_button.setVisible(self._working)
         exported_count = len(self.photo_grid.selected_indices())
-        export_text = f"Export {exported_count} photos"
+        export_text = f"Export {exported_count} photo{'s' if exported_count != 1 else ''}"
         if self._batch is not None and not self._batch.is_last:
             export_text += " && next scan"
         self.export_button.setText(export_text)
@@ -946,6 +961,7 @@ class MainWindow(QMainWindow):
         trim = self.trim_borders.isChecked()
         brighten = self._brightness.enabled
         brightness = self._brightness.manual
+        rotation = self._rotation.turned
         export_format = self._export_format()
         self._start_job(
             lambda: export_photos(
@@ -957,6 +973,7 @@ class MainWindow(QMainWindow):
                 trim_borders=trim,
                 brighten=brighten,
                 brightness=brightness,
+                rotation=rotation,
                 export_format=export_format,
                 cancelled=self._cancel_event.is_set,
             ),
@@ -1036,7 +1053,7 @@ class MainWindow(QMainWindow):
             self.result_count.setText(str(len(result)))
             self.ready_badge.setText("Ready to export")
             self._update_selection_count()
-            self._set_status(f"{len(result)} photo previews ready")
+            self._set_status(f"{len(result)} photo preview{'s' if len(result) != 1 else ''} ready")
             if result and kind == "extract" and not self._extract_reported:
                 self._extract_reported = True
                 telemetry.capture_usage("photos_extracted", len(result))
@@ -1085,6 +1102,7 @@ class MainWindow(QMainWindow):
         self._scan_path = path
         self._scan = scan
         self._brightness.clear()
+        self._rotation.clear()
         self._boundaries_modified = False
         self._reviewing = False
         self._updating_scan_view = True

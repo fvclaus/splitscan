@@ -33,7 +33,12 @@ slider under each photo goes from 0 (original) to 100 (strongest); its mark show
 value, and a double-click returns to it. Your settings survive switching the option off and on and
 adjusting corners. Re-detecting or opening another scan resets them.
 
-**Take a closer look.** Click a preview to open it large, with the same brightness slider.
+**Turn photos upright.** The rotate button on a photo turns it 90° clockwise, without quality
+loss. **Rotate all** turns every photo of the scan. Rotations stay when you adjust corners, and
+reset when you re-detect or open another scan.
+
+**Take a closer look.** Click a preview to open it large, with the same rotate button and
+brightness slider.
 
 **Work through a batch.** Select several scans in **Import scan** and SplitScan opens them in
 filename order. A progress bar shows the current scan, what was exported or skipped, and how many
@@ -52,6 +57,7 @@ summary shown at the end. Importing again ends the batch.
 | Skip scan in a batch | **Ctrl + Shift + Enter** |
 | Previous or next photo | **←** / **→** (large view) |
 | Change brightness | **↑** / **↓** (large view) |
+| Rotate 90° clockwise | **R** (large view) |
 | Close the large view | **Escape** |
 
 **Navigate the canvas.**

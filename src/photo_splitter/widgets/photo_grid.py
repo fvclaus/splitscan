@@ -17,8 +17,11 @@ from PySide6.QtWidgets import (
 )
 
 from photo_splitter.brightness import BrightnessSettings
+from photo_splitter.rotation import RotationSettings
 from photo_splitter.widgets.brightness_slider import BrightnessControl
 from photo_splitter.widgets.photo_preview import PhotoPreview
+
+ASSETS = Path(__file__).parents[1] / "assets"
 
 
 class PreviewImage(QLabel):
@@ -73,12 +76,20 @@ class PhotoGrid(QScrollArea):
     selection_changed = Signal()
     photo_activated = Signal(int)
 
-    def __init__(self, brightness: BrightnessSettings, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        brightness: BrightnessSettings,
+        rotation: RotationSettings,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self._brightness = brightness
+        self._rotation = rotation
         self._images: list[PreviewImage] = []
-        self._rendered: list[int] = []
+        self._dimensions: list[QLabel] = []
+        self._rendered: list[tuple[int, int]] = []
         brightness.changed.connect(self._render_changed)
+        rotation.changed.connect(self._render_changed)
         self.setWidgetResizable(True)
         self.setFrameShape(QScrollArea.Shape.NoFrame)
         self._content = QWidget()
@@ -104,6 +115,7 @@ class PhotoGrid(QScrollArea):
         self._items = list(items)
         self._checks = []
         self._images = []
+        self._dimensions = []
         self._rendered = []
         while self._layout.count():
             item = self._layout.takeAt(0)
@@ -135,15 +147,24 @@ class PhotoGrid(QScrollArea):
         for checkbox in self._checks:
             checkbox.setChecked(selected)
 
+    def rotate_all(self) -> None:
+        self._rotation.rotate(item.boundary.boundary_id for item in self._items)
+
+    def _appearance(self, item: PhotoPreview) -> tuple[int, int]:
+        boundary_id = item.boundary.boundary_id
+        return self._brightness.amount(boundary_id, item.tone), self._rotation.turns(boundary_id)
+
     def _render_changed(self) -> None:
         for index, item in enumerate(self._items):
-            amount = self._brightness.amount(item.boundary.boundary_id, item.tone)
-            if amount != self._rendered[index]:
-                self._render(index, amount)
+            if self._appearance(item) != self._rendered[index]:
+                self._render(index)
 
-    def _render(self, index: int, amount: int) -> None:
-        self._rendered[index] = amount
-        self._images[index].set_picture(self._items[index].render(amount))
+    def _render(self, index: int) -> None:
+        item = self._items[index]
+        amount, turns = self._rendered[index] = self._appearance(item)
+        self._images[index].set_picture(item.render(amount, turns))
+        width, height = item.size(turns)
+        self._dimensions[index].setText(f"{width:,} × {height:,} px")
 
     def _add_card(self, index: int, item: PhotoPreview) -> None:
         card = QWidget()
@@ -159,13 +180,21 @@ class PhotoGrid(QScrollArea):
         image_label.setAccessibleName(f"Enlarge photo {index + 1}")
         image_label.activated.connect(lambda: self.photo_activated.emit(index))
         self._images.append(image_label)
-        self._rendered.append(0)
-        self._render(index, self._brightness.amount(item.boundary.boundary_id, item.tone))
+        dimensions = QLabel()
+        dimensions.setStyleSheet("color: #69716c; font-size: 11px; border: 0;")
+        self._dimensions.append(dimensions)
+        self._rendered.append((0, 0))
+        self._render(index)
         checkbox = QCheckBox(f"Photo {index + 1:02d}")
         checkbox.setChecked(item.boundary.selected)
         checkbox.toggled.connect(lambda checked: self.selection_changed.emit())
+        rotate = QToolButton()
+        rotate.setIcon(QIcon(str(ASSETS / "rotate.svg")))
+        rotate.setToolTip("Rotate 90° clockwise")
+        rotate.setAccessibleName(f"Rotate photo {index + 1}")
+        rotate.clicked.connect(lambda: self._rotation.rotate([item.boundary.boundary_id]))
         more = QToolButton()
-        more.setIcon(QIcon(str(Path(__file__).parents[1] / "assets" / "ellipsis.svg")))
+        more.setIcon(QIcon(str(ASSETS / "ellipsis.svg")))
         more.setToolTip("Photo selection actions")
         menu = QMenu(more)
         menu.addAction("Include photo", lambda: checkbox.setChecked(True))
@@ -175,9 +204,8 @@ class PhotoGrid(QScrollArea):
         selection_row = QHBoxLayout()
         selection_row.addWidget(checkbox)
         selection_row.addStretch()
+        selection_row.addWidget(rotate)
         selection_row.addWidget(more)
-        dimensions = QLabel(f"{item.width:,} × {item.height:,} px")
-        dimensions.setStyleSheet("color: #69716c; font-size: 11px; border: 0;")
         layout.addWidget(image_label)
         layout.addLayout(selection_row)
         layout.addWidget(dimensions)

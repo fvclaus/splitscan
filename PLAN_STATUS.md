@@ -11,6 +11,7 @@ Split one flatbed scan containing several photos into individually deskewed, cro
 - Editable quadrilateral boundaries, add/select/deselect actions, corner-drag loupe at 3×, photo previews, auto-straighten and border-trim options.
 - One open scan at a time, with batches worked through in order. Remember one output folder, the export format, and the brightening option between scans and app launches.
 - Optional brightening of dark photos: one automatic curve per photo, adjustable with a slider. No color cast correction.
+- Manual rotation in quarter turns, per photo or for all photos of a scan. No automatic orientation detection.
 - Export selected photos at full pixel dimensions as JPEG (quality 100) or lossless PNG in the scan's bit depth, with its color profile and dpi. Never overwrite existing files.
 - Process images locally. Supported inputs: JPEG, PNG, TIFF, BMP.
 

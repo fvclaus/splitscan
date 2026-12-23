@@ -1,13 +1,11 @@
-import time
-
 import cv2
 import numpy as np
 import pytest
+from conftest import open_viewer, wait_for_job
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMessageBox
 
-from photo_splitter import telemetry
 from photo_splitter.imaging import ExportFormat
 from photo_splitter.main_window import MainWindow
 from photo_splitter.preferences import Preferences
@@ -15,52 +13,8 @@ from photo_splitter.widgets.brightness_slider import BrightnessControl
 from photo_splitter.widgets.photo_viewer import PhotoViewer
 
 
-def wait_for_job(app, window):
-    deadline = time.monotonic() + 10
-    while window._working and time.monotonic() < deadline:
-        app.processEvents()
-        time.sleep(0.01)
-    app.processEvents()
-    assert not window._working
-
-
 def median(image: np.ndarray) -> float:
     return float(np.median(image)) / np.iinfo(image.dtype).max
-
-
-@pytest.fixture
-def scan_path(tmp_path):
-    """A 16-bit scan with a dark photo on the left and a well exposed one on the right."""
-    image = np.full((350, 500, 3), 61_000, np.uint16)
-    dark = np.linspace(1_000, 20_000, 160)[None, :, None]
-    bright = np.linspace(4_000, 56_000, 190)[None, :, None]
-    image[40:280, 40:200] = dark
-    image[65:255, 270:460] = bright
-    path = tmp_path / "scan.tif"
-    cv2.imwrite(str(path), image)
-    return path
-
-
-@pytest.fixture
-def window(app, tmp_path, scan_path, monkeypatch):
-    monkeypatch.setattr(telemetry, "capture_usage", lambda *args: None)
-    monkeypatch.setattr(QMessageBox, "information", lambda *args: None)
-    monkeypatch.setattr(
-        QMessageBox, "warning", lambda *args: (_ for _ in ()).throw(AssertionError(args[-1]))
-    )
-    preferences = Preferences()
-    preferences.set_brighten_photos(False)
-    preferences.set_export_format(ExportFormat.JPEG)
-    window = MainWindow()
-    window.show()
-    window._output_directory = tmp_path
-    window._load_scan(scan_path)
-    wait_for_job(app, window)
-    window._confirm_all_boundaries()
-    wait_for_job(app, window)
-    assert len(window.photo_grid.items) == 2
-    yield window
-    window.close()
 
 
 def sliders(window):
@@ -158,14 +112,6 @@ def test_export_matches_the_preview_in_16_bit_png(app, window, tmp_path):
     assert median(bright) > 0.6
     for index, exported in enumerate((dark, bright)):
         assert shown_level(window, index) / 255 == pytest.approx(median(exported), abs=0.03)
-
-
-def open_viewer(app, window, index):
-    QTest.mouseClick(window.photo_grid._images[index], Qt.MouseButton.LeftButton)
-    app.processEvents()
-    viewer = window.findChild(PhotoViewer)
-    assert viewer is not None and viewer.isVisible()
-    return viewer
 
 
 def test_large_view_navigates_adjusts_and_closes_by_keyboard(app, window):

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import struct
 import zlib
 
@@ -24,6 +24,10 @@ TIFF_TYPE_SIZES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 
 class FileMetadata:
     icc_profile: bytes | None = None
     dpi: tuple[float, float] | None = None
+
+    def sideways(self) -> FileMetadata:
+        """Metadata for the same picture after a quarter turn."""
+        return replace(self, dpi=self.dpi[::-1] if self.dpi else None)
 
 
 def read_metadata(data: bytes) -> FileMetadata:
