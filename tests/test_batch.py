@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox
 from photo_splitter import telemetry
 from photo_splitter.batch import Batch, ScanOutcome
 from photo_splitter.domain import AmbiguousDetections, PhotoBoundary
+from photo_splitter.imaging import Scan
 from photo_splitter.main_window import MainWindow
 from photo_splitter.widgets.batch_bar import BatchBar
 
@@ -223,7 +224,7 @@ def test_confirm_all_confirms_only_valid_suggestions(app, tmp_path):
     )
     invalid = PhotoBoundary(corners=((-10, 30), (90, 30), (90, 250), (-10, 250)), needs_review=True)
     window._accept_scan(
-        path, np.full((300, 400, 3), 240, np.uint8),
+        path, Scan(np.full((300, 400, 3), 240, np.uint8)),
         AmbiguousDetections(suggestions + (invalid,), "Review suggestions"),
     )
     assert window.confirm_all_button.isVisible()
@@ -249,7 +250,7 @@ def test_confirm_all_hidden_without_suggestions_and_extracts_when_done(app, tmp_
         for x in (10, 130)
     )
     window._accept_scan(
-        path, np.full((300, 400, 3), 240, np.uint8), AmbiguousDetections(suggestions, "Review")
+        path, Scan(np.full((300, 400, 3), 240, np.uint8)), AmbiguousDetections(suggestions, "Review")
     )
     window._confirm_all_boundaries()
     assert window.confirm_all_button.isHidden()

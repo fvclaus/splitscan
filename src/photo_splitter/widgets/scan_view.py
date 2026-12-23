@@ -9,7 +9,8 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
-from photo_splitter.domain import Corners, PhotoBoundary
+from photo_splitter.color import bgr_qimage
+from photo_splitter.domain import PhotoBoundary
 from photo_splitter.detection.geometry import validate_corners
 
 
@@ -60,12 +61,11 @@ class ScanView(QWidget):
         return self._drag_corner is not None
 
     def set_scan(self, image: np.ndarray, boundaries: tuple[PhotoBoundary, ...]) -> None:
+        """Show 8-bit sRGB pixels in BGR order."""
         self._add_mode = False
         self._stop_pan()
         self._image = image
-        rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-        height, width = rgb.shape[:2]
-        self._qimage = QImage(rgb.data, width, height, rgb.strides[0], QImage.Format.Format_RGB888).copy()
+        self._qimage = bgr_qimage(image)
         self._boundaries = list(boundaries)
         self._selected = 0 if boundaries else -1
         self._zoom = 1.0

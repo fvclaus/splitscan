@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from collections.abc import Callable
+from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping
+from enum import Enum
+from functools import cached_property
 from pathlib import Path
 import os
 import tempfile
@@ -9,8 +11,16 @@ import tempfile
 import cv2
 import numpy as np
 
+from photo_splitter.color import to_8bit, to_display
 from photo_splitter.domain import OperationCancelled, PhotoBoundary
 from photo_splitter.detection.geometry import validate_corners
+from photo_splitter.file_metadata import (
+    FileMetadata,
+    read_metadata,
+    write_jpeg_metadata,
+    write_png_metadata,
+)
+from photo_splitter.tone import analyse_tone, apply_tone
 
 
 SUPPORTED_INPUT_SUFFIXES = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}
@@ -25,6 +35,35 @@ class ExportError(OSError):
     pass
 
 
+class ExportFormat(Enum):
+    JPEG = "jpeg"
+    PNG = "png"
+
+    @property
+    def suffix(self) -> str:
+        return ".jpg" if self is ExportFormat.JPEG else ".png"
+
+
+@dataclass(frozen=True)
+class Scan:
+    """Decoded pixels in BGR order with their original 8 or 16 bits per channel."""
+
+    image: np.ndarray
+    metadata: FileMetadata = field(default_factory=FileMetadata)
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        return self.image.shape
+
+    @property
+    def bit_depth(self) -> int:
+        return self.image.dtype.itemsize * 8
+
+    @cached_property
+    def display(self) -> np.ndarray:
+        return to_display(self.image, self.metadata.icc_profile)
+
+
 @dataclass(frozen=True)
 class ExportedPhoto:
     path: Path
@@ -32,7 +71,7 @@ class ExportedPhoto:
     height: int
 
 
-def read_scan(path: Path) -> np.ndarray:
+def read_scan(path: Path) -> Scan:
     if path.suffix.lower() not in SUPPORTED_INPUT_SUFFIXES:
         raise ImageReadError("Supported scan formats are JPEG, PNG, TIFF, and BMP.")
     try:
@@ -41,12 +80,14 @@ def read_scan(path: Path) -> np.ndarray:
         raise ImageReadError(f"Could not read {path.name}: {exc}") from exc
     if encoded.size == 0:
         raise ImageReadError(f"{path.name} is empty or unreadable.")
-    image = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
+    image = cv2.imdecode(encoded, cv2.IMREAD_COLOR | cv2.IMREAD_ANYDEPTH)
+    if image is not None and image.dtype not in (np.uint8, np.uint16):
+        image = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
     if image is None or image.size == 0:
         raise ImageReadError(
             f"Could not decode {path.name}. Supported scan formats are JPEG, PNG, TIFF, and BMP."
         )
-    return image
+    return Scan(image, read_metadata(encoded.tobytes()))
 
 
 def extract_photo(
@@ -83,18 +124,19 @@ def trim_uniform_border(image: np.ndarray) -> np.ndarray:
     if image.size == 0 or min(image.shape[:2]) < 8:
         return image
     height, width = image.shape[:2]
+    pixels = to_8bit(image)
     band = max(1, min(height, width) // 100)
     border = np.concatenate(
         (
-            image[:band].reshape(-1, image.shape[2]),
-            image[-band:].reshape(-1, image.shape[2]),
-            image[:, :band].reshape(-1, image.shape[2]),
-            image[:, -band:].reshape(-1, image.shape[2]),
+            pixels[:band].reshape(-1, pixels.shape[2]),
+            pixels[-band:].reshape(-1, pixels.shape[2]),
+            pixels[:, :band].reshape(-1, pixels.shape[2]),
+            pixels[:, -band:].reshape(-1, pixels.shape[2]),
         ),
         axis=0,
     )
     color = np.median(border, axis=0)
-    difference = np.max(np.abs(image.astype(np.int16) - color.astype(np.int16)), axis=2)
+    difference = np.max(np.abs(pixels.astype(np.int16) - color.astype(np.int16)), axis=2)
     foreground = np.uint8(difference > 12) * 255
     points = cv2.findNonZero(foreground)
     if points is None:
@@ -108,16 +150,36 @@ def trim_uniform_border(image: np.ndarray) -> np.ndarray:
     return image[top:bottom, left:right].copy()
 
 
+def encode_photo(image: np.ndarray, metadata: FileMetadata, export_format: ExportFormat) -> bytes:
+    if export_format is ExportFormat.JPEG:
+        image, parameters = to_8bit(image), [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY]
+    else:
+        parameters = []
+    success, encoded = cv2.imencode(export_format.suffix, image, parameters)
+    if not success:
+        raise ExportError(f"Could not encode a photo as {export_format.name}.")
+    write = write_jpeg_metadata if export_format is ExportFormat.JPEG else write_png_metadata
+    return write(encoded.tobytes(), metadata)
+
+
 def export_photos(
-    image: np.ndarray,
+    scan: Scan,
     boundaries: list[PhotoBoundary] | tuple[PhotoBoundary, ...],
     output_directory: Path,
     scan_stem: str,
     *,
     auto_straighten: bool = True,
     trim_borders: bool = True,
+    brighten: bool = False,
+    brightness: Mapping[str, int] | None = None,
+    export_format: ExportFormat = ExportFormat.JPEG,
     cancelled: Callable[[], bool] | None = None,
 ) -> tuple[ExportedPhoto, ...]:
+    """Export the selected photos.
+
+    With `brighten`, `brightness` maps boundary ids to amounts chosen by hand. All other photos
+    get their automatic amount.
+    """
     if not output_directory.exists() or not output_directory.is_dir():
         raise ExportError(f"Output folder does not exist: {output_directory}")
     selected = [boundary for boundary in boundaries if boundary.selected]
@@ -132,22 +194,25 @@ def export_photos(
             if boundary.needs_review and not boundary.user_confirmed:
                 raise ExportError(f"Photo {index} has an unconfirmed boundary.")
             crop = extract_photo(
-                image,
+                scan.image,
                 boundary,
                 auto_straighten=auto_straighten,
                 trim_borders=trim_borders,
             )
-            success, encoded = cv2.imencode(
-                ".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY]
-            )
-            if not success:
-                raise ExportError(f"Could not encode photo {index} as JPEG.")
+            if brighten:
+                tone = analyse_tone(crop)
+                crop = apply_tone(
+                    crop, tone, (brightness or {}).get(boundary.boundary_id, tone.automatic)
+                )
+            encoded = encode_photo(crop, scan.metadata, export_format)
+            suffix = export_format.suffix
             with tempfile.NamedTemporaryFile(
-                prefix=".photo-splitter-", suffix=".jpg", dir=output_directory, delete=False
+                prefix=".photo-splitter-", suffix=suffix, dir=output_directory, delete=False
             ) as stream:
                 temporary_path = Path(stream.name)
-                staged.append((temporary_path, _target_path(output_directory, scan_stem, index), crop.shape[1], crop.shape[0]))
-                stream.write(encoded.tobytes())
+                target_path = _target_path(output_directory, scan_stem, index, suffix)
+                staged.append((temporary_path, target_path, crop.shape[1], crop.shape[0]))
+                stream.write(encoded)
 
         exported: list[ExportedPhoto] = []
         for temporary_path, target_path, width, height in staged:
@@ -169,9 +234,9 @@ def export_photos(
             temporary_path.unlink(missing_ok=True)
 
 
-def _target_path(directory: Path, scan_stem: str, index: int) -> Path:
+def _target_path(directory: Path, scan_stem: str, index: int, suffix: str) -> Path:
     safe_stem = "".join(char if char.isalnum() or char in "-_ " else "_" for char in scan_stem).strip()
-    return directory / f"{safe_stem or 'scan'}_photo_{index:03d}.jpg"
+    return directory / f"{safe_stem or 'scan'}_photo_{index:03d}{suffix}"
 
 
 def _link_unique(source: Path, path: Path) -> Path:

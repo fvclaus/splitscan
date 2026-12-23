@@ -5,6 +5,7 @@ from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
 
 from photo_splitter.domain import AmbiguousDetections, DetectionSuccess, PhotoBoundary
+from photo_splitter.imaging import Scan
 from photo_splitter.main_window import MainWindow
 from photo_splitter.widgets.scan_view import ScanView
 
@@ -58,7 +59,7 @@ def test_guided_review_before_extraction(app, tmp_path):
                       needs_review=True)
         for x in (30, 200)
     )
-    window._accept_scan(path, np.full((300, 400, 3), 240, np.uint8),
+    window._accept_scan(path, Scan(np.full((300, 400, 3), 240, np.uint8)),
                         AmbiguousDetections(boundaries, "Review suggestions"))
     assert window.extract_button.text() == "Review 2 boundaries"
     window._start_preview()
@@ -90,7 +91,7 @@ def test_review_exclusion_and_reinclusion(app, tmp_path):
     path.write_bytes(b"fixture")
     boundary = PhotoBoundary(corners=((30, 30), (200, 30), (200, 250), (30, 250)),
                              needs_review=True)
-    window._accept_scan(path, np.zeros((300, 400, 3), np.uint8),
+    window._accept_scan(path, Scan(np.zeros((300, 400, 3), np.uint8)),
                         AmbiguousDetections((boundary,), "Review"))
     window._start_preview()
     window._exclude_review_boundary()
@@ -163,7 +164,7 @@ def test_review_edit_advances_only_after_release_and_escape_restores(app, tmp_pa
                       needs_review=True)
         for x in (30, 200)
     )
-    window._accept_scan(path, np.zeros((300, 400, 3), np.uint8),
+    window._accept_scan(path, Scan(np.zeros((300, 400, 3), np.uint8)),
                         AmbiguousDetections(boundaries, "Review"))
     window._start_preview()
     point = window.scan_view._image_to_widget(30, 30).toPoint()
@@ -247,11 +248,11 @@ def test_scan_replacement_resets_review_and_hand_mode(app, tmp_path):
     boundary = PhotoBoundary(corners=((30, 30), (200, 30), (200, 250), (30, 250)),
                              needs_review=True)
     image = np.zeros((300, 400, 3), np.uint8)
-    window._accept_scan(path, image, AmbiguousDetections((boundary,), "Review"))
+    window._accept_scan(path, Scan(image), AmbiguousDetections((boundary,), "Review"))
     window._start_preview()
     window.scan_view.begin_add_boundary()
     QTest.keyPress(window.scan_view, Qt.Key.Key_Space)
-    window._accept_scan(path, image, DetectionSuccess((boundary.confirmed(),)))
+    window._accept_scan(path, Scan(image), DetectionSuccess((boundary.confirmed(),)))
     assert not window._reviewing
     assert not window.scan_view._space_pan
     assert not window.scan_view._add_mode

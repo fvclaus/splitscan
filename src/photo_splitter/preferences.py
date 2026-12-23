@@ -4,6 +4,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QSettings
 
+from photo_splitter.imaging import ExportFormat
+
 
 class Preferences:
     def __init__(self) -> None:
@@ -34,6 +36,21 @@ class Preferences:
         if not 1 <= value <= 80:
             raise ValueError("Detection threshold must be between 1 and 80.")
         self._settings.setValue("detection_threshold", value)
+
+    def brighten_photos(self) -> bool:
+        return self._settings.value("brighten_photos", False, type=bool)
+
+    def set_brighten_photos(self, enabled: bool) -> None:
+        self._settings.setValue("brighten_photos", enabled)
+
+    def export_format(self) -> ExportFormat:
+        try:
+            return ExportFormat(self._settings.value("export_format", "", type=str))
+        except ValueError:
+            return ExportFormat.JPEG
+
+    def set_export_format(self, export_format: ExportFormat) -> None:
+        self._settings.setValue("export_format", export_format.value)
 
     def crash_reporting(self) -> bool:
         return self._settings.value("crash_reporting", False, type=bool)

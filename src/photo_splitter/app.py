@@ -19,7 +19,7 @@ def smoke_test(app: QApplication) -> int:
     import numpy as np
     from photo_splitter.detection import OpenCVPhotoDetector
     from photo_splitter.domain import DetectionSuccess, AmbiguousDetections
-    from photo_splitter.imaging import export_photos
+    from photo_splitter.imaging import Scan, export_photos
     from photo_splitter.main_window import ASSETS
     from photo_splitter.version import __version__
 
@@ -47,7 +47,7 @@ def smoke_test(app: QApplication) -> int:
         assert sdk is not None and Path(sdk.origin).resolve().is_relative_to(package_root.resolve())
     with tempfile.TemporaryDirectory() as directory:
         results = export_photos(
-            image, tuple(item.confirmed() for item in outcome.boundaries),
+            Scan(image), tuple(item.confirmed() for item in outcome.boundaries),
             Path(directory), "smoke",
         )
         assert results and all(item.path.is_file() for item in results)

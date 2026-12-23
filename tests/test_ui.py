@@ -9,6 +9,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMessageBox
 
 from photo_splitter.domain import PhotoBoundary
+from photo_splitter.imaging import Scan
 from photo_splitter.main_window import MainWindow
 from photo_splitter.preferences import Preferences
 from photo_splitter.widgets.scan_view import ScanView
@@ -117,7 +118,7 @@ def test_committed_border_correction_events(app, monkeypatch, finish):
     window.show()
     image = np.full((300, 400, 3), 240, np.uint8)
     boundary = PhotoBoundary(corners=((30, 30), (350, 30), (350, 250), (30, 250)))
-    window._scan = image
+    window._scan = Scan(image)
     window.scan_view.set_scan(image, (boundary,))
     wait_for_job(app, window)
     events.clear()
@@ -145,7 +146,7 @@ def test_committed_border_correction_events(app, monkeypatch, finish):
 
 def test_confirmation_selection_failed_cancelled_and_stale_jobs_do_not_count(app, monkeypatch):
     from photo_splitter.domain import DetectionFailure
-    from photo_splitter.widgets.photo_grid import PhotoPreview
+    from photo_splitter.widgets.photo_preview import PhotoPreview
 
     events = []
     monkeypatch.setattr(telemetry, "capture_usage", lambda *args: events.append(args))
@@ -155,12 +156,12 @@ def test_confirmation_selection_failed_cancelled_and_stale_jobs_do_not_count(app
     boundary = PhotoBoundary(
         corners=((30, 30), (350, 30), (350, 250), (30, 250)), needs_review=True
     )
-    window._scan = image
+    window._scan = Scan(image)
     window.scan_view.set_scan(image, (boundary,))
     window.scan_view.confirm_selected_boundary()
     window._set_all_boundaries_selected(False)
     assert not events
-    preview = PhotoPreview(boundary, image, 320, 220)
+    preview = PhotoPreview.from_photo(boundary, image)
     window._active_token = 12
     window._job_kind = "extract"
     window._job_finished(11, (preview,))

@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 
-import cv2
-import numpy as np
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QIcon, QImage, QPixmap
+from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QGridLayout,
@@ -19,22 +16,69 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from photo_splitter.domain import PhotoBoundary
+from photo_splitter.brightness import BrightnessSettings
+from photo_splitter.widgets.brightness_slider import BrightnessControl
+from photo_splitter.widgets.photo_preview import PhotoPreview
 
 
-@dataclass(frozen=True)
-class PhotoPreview:
-    boundary: PhotoBoundary
-    thumbnail: np.ndarray
-    width: int
-    height: int
+class PreviewImage(QLabel):
+    """Preview picture that opens the large view by click, Enter, or Space."""
+
+    activated = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setStyleSheet(
+            "QLabel { border: 2px solid transparent; border-radius: 4px; }"
+            "QLabel:focus { border-color: #286b58; }"
+        )
+        self.setToolTip("Click to enlarge")
+        self.setMinimumWidth(140)
+        self.setFixedHeight(154)
+        self._picture = QPixmap()
+
+    def set_picture(self, picture: QPixmap) -> None:
+        self._picture = picture
+        self._fit()
+
+    def _fit(self) -> None:
+        ratio = self.devicePixelRatioF()
+        picture = self._picture.scaled(
+            self.contentsRect().size() * ratio,
+            Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation,
+        )
+        picture.setDevicePixelRatio(ratio)
+        self.setPixmap(picture)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._fit()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        inside = self.rect().contains(event.position().toPoint())
+        if event.button() == Qt.MouseButton.LeftButton and inside:
+            self.activated.emit()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.activated.emit()
+        else:
+            super().keyPressEvent(event)
 
 
 class PhotoGrid(QScrollArea):
     selection_changed = Signal()
+    photo_activated = Signal(int)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, brightness: BrightnessSettings, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._brightness = brightness
+        self._images: list[PreviewImage] = []
+        self._rendered: list[int] = []
+        brightness.changed.connect(self._render_changed)
         self.setWidgetResizable(True)
         self.setFrameShape(QScrollArea.Shape.NoFrame)
         self._content = QWidget()
@@ -59,6 +103,8 @@ class PhotoGrid(QScrollArea):
     def set_previews(self, items: tuple[PhotoPreview, ...]) -> None:
         self._items = list(items)
         self._checks = []
+        self._images = []
+        self._rendered = []
         while self._layout.count():
             item = self._layout.takeAt(0)
             widget = item.widget()
@@ -89,26 +135,32 @@ class PhotoGrid(QScrollArea):
         for checkbox in self._checks:
             checkbox.setChecked(selected)
 
+    def _render_changed(self) -> None:
+        for index, item in enumerate(self._items):
+            amount = self._brightness.amount(item.boundary.boundary_id, item.tone)
+            if amount != self._rendered[index]:
+                self._render(index, amount)
+
+    def _render(self, index: int, amount: int) -> None:
+        self._rendered[index] = amount
+        self._images[index].set_picture(self._items[index].render(amount))
+
     def _add_card(self, index: int, item: PhotoPreview) -> None:
         card = QWidget()
         card.setObjectName("photoCard")
-        card.setFixedHeight(215)
+        card.setFixedHeight(245)
         card.setStyleSheet(
             "QWidget#photoCard { background: white; border: 1px solid #dde2dd; border-radius: 8px; }"
         )
         layout = QVBoxLayout(card)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
-        image_label = QLabel()
-        image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        image_label.setMinimumSize(140, 92)
-        image_label.setMaximumHeight(154)
-        rgb = cv2.cvtColor(item.thumbnail, cv2.COLOR_BGR2RGB)
-        height, width = rgb.shape[:2]
-        image = QImage(rgb.data, width, height, rgb.strides[0], QImage.Format.Format_RGB888).copy()
-        image_label.setPixmap(QPixmap.fromImage(image).scaled(
-            260, 154, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
-        ))
+        image_label = PreviewImage()
+        image_label.setAccessibleName(f"Enlarge photo {index + 1}")
+        image_label.activated.connect(lambda: self.photo_activated.emit(index))
+        self._images.append(image_label)
+        self._rendered.append(0)
+        self._render(index, self._brightness.amount(item.boundary.boundary_id, item.tone))
         checkbox = QCheckBox(f"Photo {index + 1:02d}")
         checkbox.setChecked(item.boundary.selected)
         checkbox.toggled.connect(lambda checked: self.selection_changed.emit())
@@ -129,6 +181,9 @@ class PhotoGrid(QScrollArea):
         layout.addWidget(image_label)
         layout.addLayout(selection_row)
         layout.addWidget(dimensions)
+        brightness = BrightnessControl(self._brightness)
+        brightness.set_item(item)
+        layout.addWidget(brightness)
         self._checks.append(checkbox)
         columns = 1 if self._list_mode else 2
         self._layout.addWidget(card, index // columns, index % columns)

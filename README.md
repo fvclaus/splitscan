@@ -26,6 +26,15 @@ Use **Add boundary** for a missed photo. Click an outline to include or exclude 
 Review navigation does not change which photos you have included.
 After the last review, extraction is available again; it does not start automatically.
 
+**Brighten dark photos.** Switch on **Brighten dark photos** and every dark photo gets its own
+correction: the tonal range is stretched, the midtones are lifted, and a gentle S-curve restores
+contrast. Photos that are bright enough stay as they are, and color casts are not changed. The
+slider under each photo goes from 0 (original) to 100 (strongest); its mark shows the automatic
+value, and a double-click returns to it. Your settings survive switching the option off and on and
+adjusting corners. Re-detecting or opening another scan resets them.
+
+**Take a closer look.** Click a preview to open it large, with the same brightness slider.
+
 **Work through a batch.** Select several scans in **Import scan** and SplitScan opens them in
 filename order. A progress bar shows the current scan, what was exported or skipped, and how many
 remain. **Export N photos & next scan** saves the current scan and opens the next one;
@@ -41,6 +50,9 @@ summary shown at the end. Importing again ends the batch.
 | Exclude the photo under review | **Delete** (scan canvas focused) |
 | Export (and open the next scan in a batch) | **Ctrl + Enter** |
 | Skip scan in a batch | **Ctrl + Shift + Enter** |
+| Previous or next photo | **←** / **→** (large view) |
+| Change brightness | **↑** / **↓** (large view) |
+| Close the large view | **Escape** |
 
 **Navigate the canvas.**
 
@@ -56,7 +68,7 @@ summary shown at the end. Importing again ends the batch.
 Auto-straighten and border trimming are enabled by default. Changing boundaries or processing
 options clears stale previews. Adjust edge sensitivity and re-detect if needed.
 **Cancel processing** stops between processing stages, not during an OpenCV operation.
-The output folder is remembered between scans and launches.
+The output folder, export format, and brightening option are remembered between scans and launches.
 
 ## Alternatives and complementary tools
 
@@ -71,15 +83,15 @@ not control scanners or import PDFs.
 
 | Application | What SplitScan can replace | Features outside SplitScan's scope |
 | --- | --- | --- |
-| [AutoSplitter](https://autosplitter.com/) | Separating photos from an existing scan, reviewing and adjusting crops, straightening, and exporting individual JPEGs. | Direct scanning, color restoration, captions, and metadata editing. |
-| [ScanSpeeder](https://scanspeeder.com/) | Separating photos from an imported scan, adjusting crops, straightening, and exporting individual JPEGs. | Scanner/feeder/film acquisition, photo enhancement, captions/tags, bulk workflows, and archival/high-bit-depth output capabilities. |
+| [AutoSplitter](https://autosplitter.com/) | Separating photos from an existing scan, reviewing and adjusting crops, straightening, and exporting individual photos. | Direct scanning, color restoration, captions, and metadata editing. |
+| [ScanSpeeder](https://scanspeeder.com/) | Separating photos from an imported scan, adjusting crops, straightening, brightening dark photos, and exporting individual photos, including 16-bit PNG. | Scanner/feeder/film acquisition, further photo enhancement, and captions/tags. |
 
 ### GitHub CLI and script tools
 
 | Project | Overlapping workflow | Key distinction |
 | --- | --- | --- |
 | [alexhorn/AutoCrop](https://github.com/alexhorn/AutoCrop) | Cropping multiple photos from one scan. | A Python CLI requiring ImageMagick 6; SplitScan provides visual boundary review and corner editing. |
-| [hspedro/crop-scanned-photos](https://github.com/hspedro/crop-scanned-photos) | Detecting and cropping multiple photos against a white scanner background. | Offers folder processing, configurable thresholds, and threading; SplitScan processes one scan at a time interactively. |
+| [hspedro/crop-scanned-photos](https://github.com/hspedro/crop-scanned-photos) | Detecting and cropping multiple photos against a white scanner background. | Offers folder processing, configurable thresholds, and threading; SplitScan reviews scans interactively, one after another. |
 | [bozjator/auto-scan-splitter](https://github.com/bozjator/auto-scan-splitter) | Splitting and deskewing multi-photo scans. | Includes Linux folder watchers, services, and SMB/NAS transfer queues, which SplitScan does not provide. |
 
 [z80z80z80/autocrop](https://github.com/z80z80z80/autocrop) is related but expects
@@ -87,8 +99,7 @@ not control scanners or import PDFs.
 rather than separating a multi-photo scan.
 
 These comparisons describe feature scope based on the linked product documentation
-and project READMEs, not measured detection accuracy or performance. SplitScan exports
-lossy JPEGs and does not replace lossless/high-bit-depth archival workflows.
+and project READMEs, not measured detection accuracy or performance.
 
 <img src="docs/assets/scanner.svg" alt="Use your scanner. Keep processing local. No photo uploads; the original scan stays intact." width="1000">
 
@@ -125,12 +136,16 @@ such as the source IP.
 
 ## Output and limitations
 
-- JPEG exports use encoder quality **100**, without downscaling. Output pixel dimensions derive
-  from the selected boundary. JPEG re-encoding is lossy; this is not lossless archival output.
+- Exports are never downscaled. Output pixel dimensions derive from the selected boundary.
+- **JPEG** uses encoder quality **100**. It is lossy and always 8-bit.
+- **PNG (lossless)** keeps the bit depth of the scan: 16-bit TIFF and PNG scans give 16-bit files.
+  These are many times larger than JPEGs. Straightening still resamples pixels.
+- The scan's RGB color profile and resolution (dpi) are copied to both formats. Grayscale and CMYK
+  profiles are not, because exports are always RGB.
 - Existing files are never overwritten.
 - OpenCV contour detection is primary; watershed attempts to split likely touching photos.
   Uncertain suggestions require explicit review. Difficult arrangements may need manual boundaries.
-- One scan at a time. No SAM backend, multi-scan queue, or non-JPEG export.
+- One scan is open at a time, also in a batch. No SAM backend or TIFF export.
 - Large scans can require significant memory. Validate results against your real scans.
 - Settings use Qt's platform-standard store. The legacy `Keepsake/PhotoSplitter` settings namespace
   is retained so existing output-folder and threshold preferences survive the rebrand.
@@ -172,7 +187,7 @@ photo-splitter --smoke-test
 ```
 
 Tests exercise detection, invalid/uncertain boundaries, guided review, editing and loupe behavior,
-pan/zoom gestures, crop/export safety, privacy consent, usage event counts, and telemetry sanitization.
+pan/zoom gestures, brightening, 16-bit and color profile handling, crop/export safety, privacy consent, usage event counts, and telemetry sanitization.
 Headless Qt tests use the offscreen platform; telemetry tests never send real events.
 
 GitHub Actions validate pushes and pull requests with native builds and packaged smoke tests.
