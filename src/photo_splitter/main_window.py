@@ -4,8 +4,6 @@ from pathlib import Path
 from dataclasses import replace
 from threading import Event
 
-import cv2
-import numpy as np
 from PySide6.QtCore import Qt, QThreadPool, QTimer
 from PySide6.QtGui import QFont, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -18,6 +16,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSpinBox,
     QSplitter,
@@ -26,6 +25,8 @@ from PySide6.QtWidgets import (
 )
 
 from photo_splitter.batch import Batch, ScanOutcome
+from photo_splitter.brightness import BrightnessSettings
+from photo_splitter.color import to_8bit
 from photo_splitter.detection import OpenCVPhotoDetector
 from photo_splitter.detection.geometry import validate_corners
 from photo_splitter.domain import (
@@ -39,15 +40,20 @@ from photo_splitter.domain import (
 )
 from photo_splitter.imaging import (
     ExportedPhoto,
+    ExportFormat,
+    Scan,
     extract_photo,
     export_photos,
     read_scan,
 )
 from photo_splitter.preferences import Preferences
+from photo_splitter.rotation import RotationSettings
 from photo_splitter.privacy_dialog import PrivacyDialog
 from photo_splitter import telemetry
 from photo_splitter.widgets.batch_bar import BatchBar
-from photo_splitter.widgets.photo_grid import PhotoGrid, PhotoPreview
+from photo_splitter.widgets.photo_grid import PhotoGrid
+from photo_splitter.widgets.photo_preview import PhotoPreview
+from photo_splitter.widgets.photo_viewer import PhotoViewer
 from photo_splitter.widgets.scan_view import ScanView
 from photo_splitter.workers import Worker
 
@@ -59,6 +65,10 @@ LINE = "#dde2dd"
 SURFACE = "#ffffff"
 CANVAS = "#f5f6f4"
 ASSETS = Path(__file__).parent / "assets"
+CENTER_WIDTH = 172
+STACK_BELOW_WIDTH = 1200
+WIDE_PANES_HEIGHT = 684
+STACKED_PANES_HEIGHT = 1300
 
 
 class MainWindow(QMainWindow):
@@ -81,6 +91,8 @@ class MainWindow(QMainWindow):
             f"image:url({ASSETS / 'check.svg'}); }}"
         )
         self._preferences = Preferences()
+        self._brightness = BrightnessSettings(self._preferences.brighten_photos(), self)
+        self._rotation = RotationSettings(self)
         self._detector = OpenCVPhotoDetector()
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(2)
@@ -89,7 +101,7 @@ class MainWindow(QMainWindow):
         self._active_token = 0
         self._job_kind = ""
         self._scan_path: Path | None = None
-        self._scan: np.ndarray | None = None
+        self._scan: Scan | None = None
         self._boundaries: tuple[PhotoBoundary, ...] = ()
         self._boundaries_modified = False
         self._updating_scan_view = False
@@ -145,14 +157,14 @@ class MainWindow(QMainWindow):
         panes = QSplitter(Qt.Orientation.Horizontal)
         self.panes = panes
         panes.setChildrenCollapsible(False)
-        panes.setMaximumHeight(684)
+        panes.setMaximumHeight(WIDE_PANES_HEIGHT)
         panes.setHandleWidth(14)
         left = self._build_source_panel()
         right = self._build_results_panel()
         panes.addWidget(left)
         center = QWidget()
-        center.setMaximumWidth(144)
-        center.setMinimumWidth(130)
+        center.setMaximumWidth(CENTER_WIDTH)
+        center.setMinimumWidth(CENTER_WIDTH)
         center_layout = QVBoxLayout(center)
         center_layout.setContentsMargins(0, 0, 0, 0)
         center_layout.addStretch()
@@ -174,8 +186,14 @@ class MainWindow(QMainWindow):
         explanation.setAlignment(Qt.AlignmentFlag.AlignCenter)
         explanation.setStyleSheet(f"color:{MUTED}; font-size:11px; padding:8px 0;")
         center_layout.addWidget(explanation)
-        center_layout.addWidget(self.auto_straighten)
-        center_layout.addWidget(self.trim_borders)
+        options = QVBoxLayout()
+        for option in (self.auto_straighten, self.trim_borders, self.brighten_photos):
+            options.addWidget(option)
+        options_row = QHBoxLayout()
+        options_row.addStretch()
+        options_row.addLayout(options)
+        options_row.addStretch()
+        center_layout.addLayout(options_row)
         center_layout.addStretch()
         self.center_panel = center
         panes.addWidget(center)
@@ -183,11 +201,20 @@ class MainWindow(QMainWindow):
         panes.setStretchFactor(0, 1)
         panes.setStretchFactor(1, 0)
         panes.setStretchFactor(2, 1)
-        panes.setSizes([600, 144, 616])
-        root_layout.addWidget(panes, stretch=1)
-        root_layout.addStretch()
+        panes.setSizes([586, CENTER_WIDTH, 602])
+        self.panes_scroll = QScrollArea()
+        self.panes_scroll.setObjectName("panesScroll")
+        self.panes_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.panes_scroll.setWidgetResizable(True)
+        self.panes_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.panes_scroll.setWidget(panes)
+        self.panes_scroll.setStyleSheet("QScrollArea#panesScroll { background: transparent; }")
+        panes.setAutoFillBackground(False)
+        self.panes_scroll.viewport().setAutoFillBackground(False)
+        root_layout.addWidget(self.panes_scroll, stretch=1)
 
         footer = QHBoxLayout()
+        footer.setSpacing(6)
         shield = QLabel()
         shield.setPixmap(QIcon(str(ASSETS / "shield.svg")).pixmap(16, 16))
         footer.addWidget(shield)
@@ -196,11 +223,11 @@ class MainWindow(QMainWindow):
         self.privacy_label.setMinimumWidth(250)
         self.privacy_label.setWordWrap(True)
         footer.addWidget(self.privacy_label)
-        footer.addStretch()
         tip = QLabel("Tip: drag a corner to fine-tune a photo boundary.")
         tip.setWordWrap(True)
         tip.setStyleSheet(f"color:{MUTED}; font-size:11px;")
-        footer.addWidget(tip)
+        tip.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        footer.addWidget(tip, stretch=1)
         root_layout.addLayout(footer)
 
         status_bar = QFrame()
@@ -318,6 +345,7 @@ class MainWindow(QMainWindow):
 
         source_footer = QHBoxLayout()
         source_footer.setContentsMargins(16, 10, 16, 10)
+        source_footer.setSpacing(8)
         self.source_info = QLabel("No scan loaded")
         self.source_info.setWordWrap(True)
         self.source_info.setStyleSheet(f"font-size:11px; color:{MUTED};")
@@ -392,6 +420,13 @@ class MainWindow(QMainWindow):
         self.preview_selection_label.setStyleSheet(f"color:{MUTED}; font-size:11px;")
         controls_layout.addWidget(self.preview_selection_label)
         controls_layout.addStretch()
+        self.rotate_all_button = QPushButton("Rotate all")
+        self.rotate_all_button.setIcon(QIcon(str(ASSETS / "rotate.svg")))
+        self.rotate_all_button.setToolTip("Rotate every photo 90° clockwise")
+        self.rotate_all_button.setStyleSheet("padding: 4px 10px;")
+        self.rotate_all_button.clicked.connect(lambda: self.photo_grid.rotate_all())
+        controls_layout.addWidget(self.rotate_all_button)
+        controls_layout.addSpacing(8)
         controls_layout.addWidget(QLabel("Scan order"))
         self.view_mode = QComboBox()
         self.view_mode.addItem(QIcon(str(ASSETS / "grid.svg")), "Grid")
@@ -403,7 +438,8 @@ class MainWindow(QMainWindow):
         controls_layout.addWidget(self.view_mode)
         layout.addWidget(controls)
 
-        self.photo_grid = PhotoGrid()
+        self.photo_grid = PhotoGrid(self._brightness, self._rotation)
+        self.photo_grid.photo_activated.connect(self._show_photo)
         self.photo_grid.selection_changed.connect(self._update_selection_count)
         layout.addWidget(self.photo_grid, stretch=1)
 
@@ -419,6 +455,10 @@ class MainWindow(QMainWindow):
         self.trim_borders.setChecked(True)
         self.auto_straighten.toggled.connect(self._options_changed)
         self.trim_borders.toggled.connect(self._options_changed)
+        self.brighten_photos = QCheckBox("Brighten dark photos")
+        self.brighten_photos.setChecked(self._brightness.enabled)
+        self.brighten_photos.setToolTip("Brightens each dark photo by its own automatic amount")
+        self.brighten_photos.toggled.connect(self._brighten_toggled)
         folder_row = QHBoxLayout()
         folder_text = QVBoxLayout()
         self.folder_title = QLabel("Save to")
@@ -435,9 +475,19 @@ class MainWindow(QMainWindow):
         folder_row.addWidget(self.folder_button)
         settings_layout.addLayout(folder_row)
         export_row = QHBoxLayout()
-        export_description = QLabel("JPEG  ·  Original pixel size  ·  Quality 100")
-        export_description.setStyleSheet(f"font-size:10px; color:{MUTED};")
-        export_row.addWidget(export_description)
+        self.export_description = QLabel()
+        self.export_description.setStyleSheet(f"font-size:10px; color:{MUTED};")
+        folder_text.addWidget(self.export_description)
+        self.format_combo = QComboBox()
+        self.format_combo.setAccessibleName("Export format")
+        self.format_combo.setStyleSheet("QComboBox { padding-left: 6px; }")
+        self.format_combo.addItem("JPEG", ExportFormat.JPEG.value)
+        self.format_combo.addItem("PNG (lossless)", ExportFormat.PNG.value)
+        self.format_combo.setCurrentIndex(
+            self.format_combo.findData(self._preferences.export_format().value)
+        )
+        self.format_combo.currentIndexChanged.connect(self._export_format_changed)
+        export_row.addWidget(self.format_combo)
         export_row.addStretch()
         self.skip_button = QPushButton("Skip scan")
         self.skip_button.clicked.connect(self._skip_scan)
@@ -465,7 +515,7 @@ class MainWindow(QMainWindow):
         if self._batch is not None:
             if not self._confirm_stop_batch():
                 return
-        elif self._boundaries_modified and not self._confirm_discard():
+        elif self._has_edits() and not self._confirm_discard():
             return
         filenames, _ = QFileDialog.getOpenFileNames(
             self,
@@ -549,25 +599,35 @@ class MainWindow(QMainWindow):
         self._start_job(lambda: self._load_operation(path, threshold), "Loading scan…", kind="import")
 
     def _load_operation(self, path: Path, threshold: int):
-        image = read_scan(path)
+        scan = read_scan(path)
         self._check_cancelled()
-        return path, image, self._detector.detect(image, threshold)
+        outcome = self._detector.detect(to_8bit(scan.image), threshold)
+        self._check_cancelled()
+        # Computed here because converting a large scan would block the interface.
+        _ = scan.display
+        return path, scan, outcome
 
     def _redetect(self) -> None:
         if self._scan_path is None or self._working:
             return
-        if self._boundaries_modified and not self._confirm_discard():
+        if self._has_edits() and not self._confirm_discard():
             return
         self._preferences.set_detection_threshold(self.threshold_spin.value())
         path = self._scan_path
         threshold = self.threshold_spin.value()
         self._start_job(lambda: self._load_operation(path, threshold), "Detecting photo borders…")
 
+    def _has_edits(self) -> bool:
+        return self._boundaries_modified or bool(
+            self._brightness.manual or self._rotation.turned
+        )
+
     def _confirm_discard(self) -> bool:
         response = QMessageBox.question(
             self,
-            "Replace edited boundaries?",
-            "This will discard your current boundary and selection edits. Continue?",
+            "Discard your edits?",
+            "This will discard your current boundary, selection, brightness, and rotation edits."
+            " Continue?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
@@ -680,6 +740,22 @@ class MainWindow(QMainWindow):
         self._invalidate_previews()
         self._auto_extract()
 
+    def _brighten_toggled(self, enabled: bool) -> None:
+        self._preferences.set_brighten_photos(enabled)
+        self._brightness.set_enabled(enabled)
+
+    def _export_format(self) -> ExportFormat:
+        return ExportFormat(self.format_combo.currentData())
+
+    def _export_format_changed(self) -> None:
+        self._preferences.set_export_format(self._export_format())
+        self._update_controls()
+
+    def _show_photo(self, index: int) -> None:
+        PhotoViewer(
+            self.photo_grid.items, index, self._brightness, self._rotation, self
+        ).open()
+
     def _invalidate_previews(self) -> None:
         self.photo_grid.set_previews(())
         self.ready_badge.setText("Ready to extract")
@@ -765,10 +841,18 @@ class MainWindow(QMainWindow):
         self.folder_button.setEnabled(not self._working)
         self.auto_straighten.setEnabled(not self._working)
         self.trim_borders.setEnabled(not self._working)
+        self.brighten_photos.setEnabled(not self._working)
+        self.format_combo.setEnabled(not self._working)
+        if self._export_format() is ExportFormat.JPEG:
+            quality = "Quality 100"
+        else:
+            quality = f"{self._scan.bit_depth}-bit, lossless" if self._scan else "Lossless"
+        self.export_description.setText(f"Original pixel size  ·  {quality}")
         self.photo_grid.setEnabled(not self._working)
+        self.rotate_all_button.setEnabled(bool(self.photo_grid.items) and not self._working)
         self.cancel_button.setVisible(self._working)
         exported_count = len(self.photo_grid.selected_indices())
-        export_text = f"Export {exported_count} photos"
+        export_text = f"Export {exported_count} photo{'s' if exported_count != 1 else ''}"
         if self._batch is not None and not self._batch.is_last:
             export_text += " && next scan"
         self.export_button.setText(export_text)
@@ -792,7 +876,7 @@ class MainWindow(QMainWindow):
 
     def _extract_selected(
         self,
-        image: np.ndarray,
+        scan: Scan,
         boundaries: tuple[PhotoBoundary, ...],
         straighten: bool,
         trim: bool,
@@ -801,22 +885,14 @@ class MainWindow(QMainWindow):
         previews: list[PhotoPreview] = []
         for boundary in selected:
             self._check_cancelled()
-            crop = extract_photo(
-                image,
+            photo = extract_photo(
+                scan.image,
                 boundary,
                 auto_straighten=straighten,
                 trim_borders=trim,
             )
-            factor = min(1.0, 420 / max(crop.shape[:2]))
-            thumbnail = cv2.resize(
-                crop,
-                None,
-                fx=factor,
-                fy=factor,
-                interpolation=cv2.INTER_AREA if factor < 1.0 else cv2.INTER_LINEAR,
-            )
             previews.append(
-                PhotoPreview(boundary, thumbnail, crop.shape[1], crop.shape[0])
+                PhotoPreview.from_photo(boundary, photo, scan.metadata.icc_profile)
             )
         return tuple(previews)
 
@@ -846,12 +922,12 @@ class MainWindow(QMainWindow):
     def _start_extraction(self) -> None:
         if self._scan is None:
             return
-        image = self._scan
+        scan = self._scan
         boundaries = self._boundaries
         straighten = self.auto_straighten.isChecked()
         trim = self.trim_borders.isChecked()
         self._start_job(
-            lambda: self._extract_selected(image, boundaries, straighten, trim),
+            lambda: self._extract_selected(scan, boundaries, straighten, trim),
             "Extracting preview photos…",
             kind="extract",
         )
@@ -878,22 +954,30 @@ class MainWindow(QMainWindow):
             self._choose_output_folder()
             if self._output_directory is None:
                 return
-        image = self._scan
+        scan = self._scan
         scan_stem = self._scan_path.stem
         output_directory = self._output_directory
         straighten = self.auto_straighten.isChecked()
         trim = self.trim_borders.isChecked()
+        brighten = self._brightness.enabled
+        brightness = self._brightness.manual
+        rotation = self._rotation.turned
+        export_format = self._export_format()
         self._start_job(
             lambda: export_photos(
-                image,
+                scan,
                 selected,
                 output_directory,
                 scan_stem,
                 auto_straighten=straighten,
                 trim_borders=trim,
+                brighten=brighten,
+                brightness=brightness,
+                rotation=rotation,
+                export_format=export_format,
                 cancelled=self._cancel_event.is_set,
             ),
-            "Exporting JPEGs…",
+            "Exporting photos…",
             kind="export",
         )
 
@@ -969,7 +1053,7 @@ class MainWindow(QMainWindow):
             self.result_count.setText(str(len(result)))
             self.ready_badge.setText("Ready to export")
             self._update_selection_count()
-            self._set_status(f"{len(result)} photo previews ready")
+            self._set_status(f"{len(result)} photo preview{'s' if len(result) != 1 else ''} ready")
             if result and kind == "extract" and not self._extract_reported:
                 self._extract_reported = True
                 telemetry.capture_usage("photos_extracted", len(result))
@@ -1005,7 +1089,7 @@ class MainWindow(QMainWindow):
             self._update_controls()
 
     def _accept_scan(
-        self, path: Path, image: np.ndarray, outcome: DetectionOutcome
+        self, path: Path, scan: Scan, outcome: DetectionOutcome
     ) -> None:
         if isinstance(outcome, DetectionFailure):
             if self._batch is not None:
@@ -1016,18 +1100,20 @@ class MainWindow(QMainWindow):
             self._set_status(outcome.reason)
             return
         self._scan_path = path
-        self._scan = image
+        self._scan = scan
+        self._brightness.clear()
+        self._rotation.clear()
         self._boundaries_modified = False
         self._reviewing = False
         self._updating_scan_view = True
         boundaries = outcome.boundaries if isinstance(outcome, (DetectionSuccess, AmbiguousDetections)) else ()
-        self.scan_view.set_scan(image, boundaries)
+        self.scan_view.set_scan(scan.display, boundaries)
         self._updating_scan_view = False
         self._boundaries = self.scan_view.boundaries
         self.photo_grid.set_previews(())
         self.result_count.setText("0")
         self.ready_badge.setText("Ready to extract")
-        height, width = image.shape[:2]
+        height, width = scan.shape[:2]
         try:
             file_size = path.stat().st_size / (1024 * 1024)
             metadata = f"{width:,} × {height:,} px  ·  {file_size:.1f} MB"
@@ -1057,7 +1143,7 @@ class MainWindow(QMainWindow):
         QMessageBox.information(
             self,
             "Export complete",
-            f"Saved {len(result)} JPEG photo{'s' if len(result) != 1 else ''} to:\n{self._output_directory}",
+            f"Saved {len(result)} photo{'s' if len(result) != 1 else ''} to:\n{self._output_directory}",
         )
 
     def _set_status(self, message: str) -> None:
@@ -1073,8 +1159,14 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         if hasattr(self, "panes"):
-            orientation = Qt.Orientation.Vertical if self.width() < 1100 else Qt.Orientation.Horizontal
+            orientation = Qt.Orientation.Vertical if self.width() < STACK_BELOW_WIDTH else Qt.Orientation.Horizontal
             if self.panes.orientation() != orientation:
+                stacked = orientation == Qt.Orientation.Vertical
                 self.panes.setOrientation(orientation)
-                self.center_panel.setMaximumWidth(16777215 if orientation == Qt.Orientation.Vertical else 144)
-                self.panes.setMaximumHeight(16777215 if orientation == Qt.Orientation.Vertical else 684)
+                self.center_panel.setMaximumWidth(16777215 if stacked else CENTER_WIDTH)
+                # Stacked panels keep a usable height and scroll instead of overlapping.
+                self.panes.setMaximumHeight(16777215 if stacked else WIDE_PANES_HEIGHT)
+                self.panes.setMinimumHeight(STACKED_PANES_HEIGHT if stacked else 0)
+                self.panes.setSizes(
+                    [560, 150, 590] if stacked else [586, CENTER_WIDTH, 602]
+                )
